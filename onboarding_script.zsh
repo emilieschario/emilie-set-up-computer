@@ -5,10 +5,111 @@ usage() {
   cat <<'EOF'
 Usage: zsh onboarding_script.zsh [OWNER/REPOSITORY ...]
 
-Set up GitHub CLI, Oh My Zsh, and the Dracula theme for Ghostty on macOS.
+Install desktop apps, GitHub CLI, Node.js (with npm), and Kilo CLI on macOS.
+Configure Oh My Zsh and the Dracula theme for Ghostty.
+Sign in to the Mac App Store for apps that are installed there.
 Optional GitHub repositories are cloned into ~/Documents/Code and opened
 as local projects in the Codex desktop app when available.
 EOF
+}
+
+configure_homebrew() {
+  local brew_bin brew_env installer
+  brew_bin=$(command -v brew || true)
+  if [[ -z "$brew_bin" ]]; then
+    case "$(uname -m)" in
+      arm64) brew_bin=/opt/homebrew/bin/brew ;;
+      x86_64) brew_bin=/usr/local/bin/brew ;;
+      *) print -u2 'Unsupported architecture for Homebrew.'; return 1 ;;
+    esac
+  fi
+
+  if [[ ! -x "$brew_bin" ]]; then
+    print 'Installing Homebrew...'
+    installer=$(mktemp)
+    {
+      curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$installer"
+      /bin/bash "$installer"
+    } always {
+      rm -- "$installer"
+    }
+  fi
+
+  brew_env=$("$brew_bin" shellenv zsh)
+  eval "$brew_env"
+
+  local zprofile="${ZDOTDIR:-$HOME}/.zprofile"
+  local shellenv_line="eval \"\$(${(q)brew_bin} shellenv zsh)\""
+  local standard_shellenv_line="eval \"\$(${(q)brew_bin} shellenv)\""
+  if [[ ! -f "$zprofile" ]] || ! grep -qxF -e "$shellenv_line" -e "$standard_shellenv_line" "$zprofile"; then
+    mkdir -p "${zprofile:h}"
+    printf '\n%s\n' "$shellenv_line" >> "$zprofile"
+  fi
+}
+
+app_is_installed() {
+  [[ -d "/Applications/$1.app" || -d "$HOME/Applications/$1.app" ]]
+}
+
+install_desktop_apps() {
+  local -a casks=(
+    '1password:1Password'
+    'aqua-voice:Aqua Voice'
+    'chatgpt:ChatGPT'
+    'fantastical:Fantastical'
+    'ghostty:Ghostty'
+    'google-chrome:Google Chrome'
+    'slack:Slack'
+    'superhuman:Superhuman'
+    'visual-studio-code:Visual Studio Code'
+  )
+  local -a store_apps=(
+    '937984704:Amphetamine'
+    '1500855883:CapCut'
+    '640199958:Developer'
+    '899247664:TestFlight'
+    '585829637:Todoist'
+    '497799835:Xcode'
+  )
+  local -a pending_store_apps=() failed=()
+  local item app package
+
+  for item in "$casks[@]"; do
+    app=${item#*:}
+    package=${item%%:*}
+    app_is_installed "$app" && continue
+    brew install --cask "$package" || failed+=("$app")
+  done
+
+  for item in "$store_apps[@]"; do
+    app_is_installed "${item#*:}" || pending_store_apps+=("$item")
+  done
+
+  if (( ${#pending_store_apps} )); then
+    print 'Installing Mac App Store apps. Sign in to the App Store and approve any prompts.'
+    if command -v mas >/dev/null || brew install mas; then
+      for item in "$pending_store_apps[@]"; do
+        mas get "${item%%:*}" || failed+=("${item#*:}")
+      done
+    else
+      for item in "$pending_store_apps[@]"; do failed+=("${item#*:}"); done
+    fi
+  fi
+
+  if (( ${#failed} )); then
+    print -u2 "Apps still to install: ${(j:, :)failed}"
+    return 1
+  fi
+}
+
+install_javascript_tools() {
+  if ! command -v npm >/dev/null; then
+    brew install node || return 1
+  fi
+  if ! command -v kilo >/dev/null; then
+    npm install --global --prefix "$HOME/.local" --no-fund @kilocode/cli || return 1
+  fi
+  node --version && npm --version && kilo --version
 }
 
 install_github_cli() {
@@ -166,16 +267,21 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 
-if ! xcode-select -p >/dev/null 2>&1 || ! /usr/bin/git --version >/dev/null 2>&1; then
-  print -u2 'Install Xcode from the Mac App Store, open it to complete first-launch setup,'
-  print -u2 'and select Xcode in Settings → Locations → Command Line Tools. Then run this again.'
-  exit 1
-fi
-
 code_dir="$HOME/Documents/Code"
 mkdir -p "$HOME/.local/bin" "$code_dir"
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
   export PATH="$HOME/.local/bin:$PATH"
+fi
+
+configure_homebrew
+install_status=0
+install_desktop_apps || install_status=1
+install_javascript_tools || install_status=1
+
+if ! xcode-select -p >/dev/null 2>&1 || ! /usr/bin/git --version >/dev/null 2>&1; then
+  print -u2 'Open Xcode to complete first-launch setup and select Xcode in'
+  print -u2 'Settings → Locations → Command Line Tools. Then run this again.'
+  exit 1
 fi
 
 install_github_cli
@@ -192,8 +298,6 @@ cat <<'EOF'
 
 Open a new Ghostty tab for the bira prompt and Zsh plugins.
 If Ghostty is already open, press Command+Shift+, to reload Dracula.
-
-Apps to install and sign in to as needed:
-  Mac App Store: Amphetamine, CapCut, Apple Developer, TestFlight, Slack, Todoist, Xcode
-  Vendor downloads: 1Password, Aqua Voice, ChatGPT, Ghostty, Google Chrome, Superhuman
+Open the installed apps to complete any account sign-in or first-launch setup.
 EOF
+exit "$install_status"
